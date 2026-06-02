@@ -106,6 +106,11 @@
         background: var(--accent-strong);
       }
 
+      button.active {
+        border-color: var(--accent);
+        color: var(--accent-strong);
+      }
+
       .row {
         display: flex;
         gap: 8px;
@@ -188,6 +193,10 @@
       .span.selected {
         border-color: var(--accent);
         background: rgba(15, 118, 110, 0.14);
+        cursor: text;
+      }
+
+      .span.position-editing {
         cursor: move;
       }
 
@@ -246,6 +255,10 @@
         <label for="newText">修改为</label>
         <textarea id="newText"></textarea>
 
+        <div class="row">
+          <button id="positionModeBtn" disabled>修改位置</button>
+        </div>
+
         <label for="positionX">位置</label>
         <div class="position-row">
           <label class="position-field" for="positionX">
@@ -285,6 +298,7 @@
         finalNameEdited: false,
         drag: null,
         ignoreNextClick: false,
+        editMode: "text",
       };
 
       const viewer = document.getElementById("viewer");
@@ -304,6 +318,7 @@
       const filePicker = document.getElementById("filePicker");
       const positionXInput = document.getElementById("positionX");
       const positionYInput = document.getElementById("positionY");
+      const positionModeBtn = document.getElementById("positionModeBtn");
 
       function setStatus(text, isError = false) {
         statusBox.textContent = text;
@@ -323,19 +338,64 @@
         sourceInput.disabled = value;
         finalNameInput.disabled = value;
         newText.disabled = value;
-        positionXInput.disabled = value || !state.selected;
-        positionYInput.disabled = value || !state.selected;
+        positionModeBtn.disabled = value || !state.selected;
+        positionXInput.disabled = value || !state.selected || state.editMode !== "position";
+        positionYInput.disabled = value || !state.selected || state.editMode !== "position";
+        updateEditModeUI();
       }
 
       function resetSelection() {
         state.selected = null;
+        state.editMode = "text";
         selectedText.value = "";
         newText.value = "";
         positionXInput.value = "";
         positionYInput.value = "";
         positionXInput.disabled = true;
         positionYInput.disabled = true;
+        positionModeBtn.disabled = true;
+        updateEditModeUI();
         selectionMeta.textContent = "未选择文本。";
+      }
+
+      function setEditMode(mode) {
+        if (mode === "position" && !state.selected) {
+          setStatus("请先点击页面中的文字。", true);
+          return;
+        }
+        state.editMode = mode;
+        updateEditModeUI();
+        if (!state.selected) {
+          return;
+        }
+        if (mode === "position") {
+          focusSelectedElement();
+          setStatus("位置编辑已开启。");
+          return;
+        }
+        focusTextInput();
+      }
+
+      function updateEditModeUI() {
+        const positionMode = state.editMode === "position";
+        positionModeBtn.textContent = positionMode ? "修改文字" : "修改位置";
+        positionModeBtn.classList.toggle("active", positionMode);
+        positionModeBtn.disabled = state.busy || !state.selected;
+        positionXInput.disabled = state.busy || !state.selected || !positionMode;
+        positionYInput.disabled = state.busy || !state.selected || !positionMode;
+        document.querySelectorAll(".span.selected").forEach((node) => {
+          node.classList.toggle("position-editing", positionMode);
+        });
+      }
+
+      function focusTextInput() {
+        newText.focus();
+        newText.select();
+      }
+
+      function focusSelectedElement() {
+        const element = document.querySelector(`[data-span-id="${state.selected?.id}"]`);
+        element?.focus({ preventScroll: true });
       }
 
       function readScrollState() {
@@ -423,6 +483,7 @@
           item.dataset.spanId = span.id;
           if (isSelectedSpan(span)) {
             item.classList.add("selected");
+            item.classList.toggle("position-editing", state.editMode === "position");
           }
           styleSpanElement(item, span, page, img);
           item.addEventListener("pointerdown", (event) => startDrag(event, span, page, img, item));
@@ -439,6 +500,11 @@
 
       async function handleSpanClick(span) {
         if (isSelectedSpan(span)) {
+          if (state.editMode === "position") {
+            focusSelectedElement();
+            return;
+          }
+          focusTextInput();
           return;
         }
         const saved = await applyEdit({ quiet: true });
@@ -449,7 +515,9 @@
       }
 
       function selectSpan(span) {
-        document.querySelectorAll(".span.selected").forEach((node) => node.classList.remove("selected"));
+        document.querySelectorAll(".span.selected, .span.position-editing").forEach((node) => {
+          node.classList.remove("selected", "position-editing");
+        });
         const element = document.querySelector(`[data-span-id="${span.id}"]`);
         element?.classList.add("selected");
         state.selected = {
@@ -461,10 +529,8 @@
         selectedText.value = span.text;
         newText.value = span.text;
         updatePositionInputs();
-        positionXInput.disabled = false;
-        positionYInput.disabled = false;
         selectionMeta.textContent = `第 ${span.page_index + 1} 页 · ${span.font} · ${span.size.toFixed(2)} pt`;
-        element?.focus({ preventScroll: true });
+        setEditMode("text");
       }
 
       function isSelectedSpan(span) {
@@ -593,7 +659,7 @@
       }
 
       function startDrag(event, span, page, img, element) {
-        if (!isSelectedSpan(span) || state.busy) {
+        if (!isSelectedSpan(span) || state.busy || state.editMode !== "position") {
           return;
         }
         event.preventDefault();
@@ -877,7 +943,14 @@
       }
 
       function handleNudgeKey(event) {
-        if (!state.selected || state.busy || event.ctrlKey || event.metaKey || event.altKey) {
+        if (
+          state.editMode !== "position"
+          || !state.selected
+          || state.busy
+          || event.ctrlKey
+          || event.metaKey
+          || event.altKey
+        ) {
           return false;
         }
         const deltas = {
@@ -900,6 +973,31 @@
         return true;
       }
 
+      async function handleConfirmKey(event) {
+        if (event.key !== "Enter" || event.shiftKey || !state.selected) {
+          return false;
+        }
+        const activeElement = document.activeElement;
+        if (
+          activeElement === sourceInput
+          || activeElement === finalNameInput
+          || activeElement === newText
+          || activeElement === selectedText
+        ) {
+          return false;
+        }
+        if (
+          state.editMode !== "position"
+          && activeElement !== positionXInput
+          && activeElement !== positionYInput
+        ) {
+          return false;
+        }
+        event.preventDefault();
+        await applyEdit();
+        return true;
+      }
+
       sourceInput.addEventListener("input", () => {
         state.sourceEdited = true;
       });
@@ -908,6 +1006,9 @@
       });
       positionXInput.addEventListener("change", syncPositionFromInputs);
       positionYInput.addEventListener("change", syncPositionFromInputs);
+      positionModeBtn.addEventListener("click", () => {
+        setEditMode(state.editMode === "position" ? "text" : "position");
+      });
       browseBtn.addEventListener("click", () => filePicker.click());
       filePicker.addEventListener("change", async (event) => {
         await importSelectedPdf(event.target.files?.[0]);
@@ -929,6 +1030,9 @@
       });
       document.addEventListener("keydown", async (event) => {
         if (handleNudgeKey(event)) {
+          return;
+        }
+        if (await handleConfirmKey(event)) {
           return;
         }
         if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "z") {
