@@ -37,6 +37,7 @@ FONT_CANDIDATES = {
     "arial": Path("C:/Windows/Fonts/arial.ttf"),
 }
 MAX_UNDO_STEPS = 50
+FILE_PICKER_TIMEOUT_SECONDS = 180
 
 
 @dataclass(frozen=True)
@@ -461,7 +462,16 @@ def _open_pdf_file_dialog(initial_dir: Path) -> Path | None:
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
+$owner = New-Object System.Windows.Forms.Form
+$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+$owner.Size = New-Object System.Drawing.Size(1, 1)
+$owner.ShowInTaskbar = $false
+$owner.TopMost = $true
+$owner.Opacity = 0
+$owner.Show()
+$owner.Activate()
 $dialog = New-Object System.Windows.Forms.OpenFileDialog
 $dialog.InitialDirectory = $env:PDF_TEXT_EDITOR_INITIAL_DIR
 $dialog.Filter = "PDF files (*.pdf)|*.pdf"
@@ -469,31 +479,41 @@ $dialog.Title = "选择 PDF 文件"
 $dialog.Multiselect = $false
 $dialog.CheckFileExists = $true
 $dialog.CheckPathExists = $true
-if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-    [Console]::Out.Write($dialog.FileName)
+try {
+    if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+        [Console]::Out.Write($dialog.FileName)
+    }
+}
+finally {
+    $owner.Close()
+    $owner.Dispose()
 }
 """
     env = os.environ.copy()
     env["PDF_TEXT_EDITOR_INITIAL_DIR"] = str(initial_dir)
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    result = subprocess.run(
-        [
-            powershell,
-            "-NoProfile",
-            "-STA",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ],
-        capture_output=True,
-        check=False,
-        creationflags=creationflags,
-        cwd=initial_dir,
-        encoding="utf-8",
-        env=env,
-        text=True,
-    )
+    try:
+        result = subprocess.run(
+            [
+                powershell,
+                "-NoProfile",
+                "-STA",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                script,
+            ],
+            capture_output=True,
+            check=False,
+            creationflags=creationflags,
+            cwd=initial_dir,
+            encoding="utf-8",
+            env=env,
+            text=True,
+            timeout=FILE_PICKER_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("file picker timed out") from error
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()
         raise RuntimeError(f"failed to open file picker: {detail or result.returncode}")
