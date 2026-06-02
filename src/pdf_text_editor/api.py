@@ -47,6 +47,11 @@ def pdf_page_image(page_index: int, source: str = "1.pdf", zoom: float = 2.0) ->
     return Response(content=png, media_type="image/png")
 
 
+@app.post("/api/pdf-editor/pick-file", response_model=PdfUploadResponse)
+def pdf_pick_file() -> PdfUploadResponse:
+    return get_pdf_editor().pick_pdf_file()
+
+
 @app.post("/api/pdf-editor/upload", response_model=PdfUploadResponse)
 async def pdf_upload(request: Request, filename: str = "document.pdf") -> PdfUploadResponse:
     return get_pdf_editor().import_original_pdf(filename, await request.body())

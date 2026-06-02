@@ -67,6 +67,34 @@ def test_pdf_editor_imports_selected_pdf_and_resets_working_copy(tmp_path: Path)
     assert not (settings.pdf_original_dir / "broken.pdf").exists()
 
 
+def test_pdf_editor_uses_file_picker_selection(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    settings = _create_settings(workspace)
+    original_path = settings.pdf_original_dir / "project.pdf"
+    external_path = tmp_path / "external.pdf"
+    _create_sample_pdf(original_path)
+    _create_sample_pdf(external_path)
+    service = PdfEditorService(settings)
+
+    project_response = service.select_pdf_file(original_path)
+
+    assert project_response.status == "success"
+    assert project_response.output_path == original_path
+    assert project_response.source == "documents/original/project.pdf"
+
+    external_response = service.select_pdf_file(external_path)
+
+    assert external_response.status == "success"
+    assert external_response.output_path == settings.pdf_original_dir / "external.pdf"
+    assert external_response.source == "documents/original/external.pdf"
+    assert external_response.output_path.exists()
+
+    invalid_response = service.select_pdf_file(tmp_path / "notes.txt")
+
+    assert invalid_response.status == "error"
+    assert invalid_response.reason == "selected file is not a PDF"
+
+
 def test_pdf_editor_moves_text_span_position(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     settings = _create_settings(workspace)

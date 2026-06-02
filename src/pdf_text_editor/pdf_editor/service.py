@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
@@ -118,6 +120,39 @@ class PdfEditorService:
             output_path=output_path,
             source=self._source_ref(output_path),
         )
+
+    def pick_pdf_file(self) -> PdfUploadResponse:
+        try:
+            selected_path = _open_pdf_file_dialog(self._settings.pdf_original_dir.resolve())
+        except RuntimeError as error:
+            return PdfUploadResponse(status="error", reason=str(error))
+
+        if selected_path is None:
+            return PdfUploadResponse(status="cancelled", reason="file selection cancelled")
+        return self.select_pdf_file(selected_path)
+
+    def select_pdf_file(self, selected_path: Path) -> PdfUploadResponse:
+        pdf_path = selected_path.resolve()
+        if pdf_path.suffix.lower() != ".pdf":
+            return PdfUploadResponse(status="error", reason="selected file is not a PDF")
+        if not pdf_path.exists():
+            return PdfUploadResponse(status="error", reason="selected file does not exist")
+
+        original_dir = self._settings.pdf_original_dir.resolve()
+        if pdf_path == original_dir or original_dir in pdf_path.parents:
+            return PdfUploadResponse(
+                status="success",
+                output_path=pdf_path,
+                source=self._source_ref(pdf_path),
+            )
+
+        try:
+            return self.import_original_pdf(pdf_path.name, pdf_path.read_bytes())
+        except OSError as error:
+            return PdfUploadResponse(
+                status="error",
+                reason=f"failed to read selected file: {error}",
+            )
 
     def apply_edits(self, request: PdfEditRequest) -> PdfEditResponse:
         if not request.edits:
@@ -414,6 +449,59 @@ def _pdf_color(color: int) -> tuple[float, float, float]:
     green = ((color >> 8) & 255) / 255
     blue = (color & 255) / 255
     return red, green, blue
+
+
+def _open_pdf_file_dialog(initial_dir: Path) -> Path | None:
+    powershell = shutil.which("powershell.exe") or shutil.which("powershell")
+    if powershell is None:
+        raise RuntimeError("Windows PowerShell is required to open the file picker")
+
+    initial_dir.mkdir(parents=True, exist_ok=True)
+    script = r"""
+$ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$dialog = New-Object System.Windows.Forms.OpenFileDialog
+$dialog.InitialDirectory = $env:PDF_TEXT_EDITOR_INITIAL_DIR
+$dialog.Filter = "PDF files (*.pdf)|*.pdf"
+$dialog.Title = "选择 PDF 文件"
+$dialog.Multiselect = $false
+$dialog.CheckFileExists = $true
+$dialog.CheckPathExists = $true
+if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::Out.Write($dialog.FileName)
+}
+"""
+    env = os.environ.copy()
+    env["PDF_TEXT_EDITOR_INITIAL_DIR"] = str(initial_dir)
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    result = subprocess.run(
+        [
+            powershell,
+            "-NoProfile",
+            "-STA",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ],
+        capture_output=True,
+        check=False,
+        creationflags=creationflags,
+        cwd=initial_dir,
+        encoding="utf-8",
+        env=env,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(f"failed to open file picker: {detail or result.returncode}")
+
+    selected = result.stdout.strip()
+    if not selected:
+        return None
+    return Path(selected)
 
 
 def _target_origin(page: fitz.Page, span: PdfTextSpan, edit: PdfTextEdit) -> fitz.Point:

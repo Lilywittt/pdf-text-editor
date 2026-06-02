@@ -238,7 +238,6 @@
 
         <label for="source">PDF 文件</label>
         <input id="source" value="1.pdf" />
-        <input id="filePicker" type="file" accept="application/pdf,.pdf" hidden />
 
         <div class="row">
           <button id="browseBtn">选择 PDF</button>
@@ -283,7 +282,7 @@
 
         <div class="meta" id="selectionMeta">未选择文本。</div>
 
-        <div class="status" id="status">加载后点击页面文字即可编辑。</div>
+        <div class="status" id="status">选择 PDF 默认打开项目文件夹。</div>
       </aside>
     </main>
 
@@ -315,7 +314,6 @@
       const undoBtn = document.getElementById("undoBtn");
       const reloadBtn = document.getElementById("reloadBtn");
       const browseBtn = document.getElementById("browseBtn");
-      const filePicker = document.getElementById("filePicker");
       const positionXInput = document.getElementById("positionX");
       const positionYInput = document.getElementById("positionY");
       const positionModeBtn = document.getElementById("positionModeBtn");
@@ -334,7 +332,6 @@
         undoBtn.disabled = value;
         reloadBtn.disabled = value;
         browseBtn.disabled = value;
-        filePicker.disabled = value;
         sourceInput.disabled = value;
         finalNameInput.disabled = value;
         newText.disabled = value;
@@ -906,24 +903,16 @@
         window.open(url, "_blank");
       }
 
-      async function importSelectedPdf(file) {
-        if (!file) {
-          return;
-        }
-        if (!file.name.toLowerCase().endsWith(".pdf")) {
-          setStatus("请选择 PDF 文件。", true);
-          return;
-        }
-
+      async function pickPdfFile() {
         setBusy(true);
-        setStatus(`正在导入 ${file.name}...`);
+        setStatus("正在打开文件选择窗口...");
         try {
-          const response = await fetch(`/api/pdf-editor/upload?filename=${encodeURIComponent(file.name)}`, {
-            method: "POST",
-            headers: { "Content-Type": file.type || "application/pdf" },
-            body: file,
-          });
+          const response = await fetch("/api/pdf-editor/pick-file", { method: "POST" });
           const data = await response.json();
+          if (data.status === "cancelled") {
+            setStatus("已取消选择 PDF。");
+            return;
+          }
           if (!response.ok || data.status !== "success") {
             setStatus(data.reason || JSON.stringify(data), true);
             return;
@@ -932,12 +921,11 @@
             refreshFinalName: true,
             forceSourceInput: true,
             markSourceClean: true,
-            statusText: `已导入并加载 ${data.source}。`,
+            statusText: `已选择并加载 ${data.source}。`,
           });
         } catch (error) {
           setStatus(error instanceof Error ? error.message : String(error), true);
         } finally {
-          filePicker.value = "";
           setBusy(false);
         }
       }
@@ -1009,10 +997,7 @@
       positionModeBtn.addEventListener("click", () => {
         setEditMode(state.editMode === "position" ? "text" : "position");
       });
-      browseBtn.addEventListener("click", () => filePicker.click());
-      filePicker.addEventListener("change", async (event) => {
-        await importSelectedPdf(event.target.files?.[0]);
-      });
+      browseBtn.addEventListener("click", pickPdfFile);
       loadBtn.addEventListener("click", () => loadDocument(null, { refreshFinalName: true }));
       applyBtn.addEventListener("click", applyEdit);
       downloadBtn.addEventListener("click", downloadCurrent);
