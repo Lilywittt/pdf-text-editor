@@ -147,6 +147,9 @@ class PdfEditorService:
         page.add_redact_annot(rect + (-0.8, -0.8, 0.8, 0.8), fill=(1, 1, 1), cross_out=False)
         page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=0, text=0)
 
+        if edit.new_text == "":
+            return
+
         fontfile = self._font_file(span.font)
         color = _pdf_color(span.color)
         font_digest = hashlib.sha1(f"{span.font}|{fontfile}".encode()).hexdigest()[:10]

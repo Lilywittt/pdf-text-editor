@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class PdfTextSpan(BaseModel):
@@ -32,7 +32,7 @@ class PdfDocumentInfo(BaseModel):
 class PdfTextEdit(BaseModel):
     page_index: int
     span_id: str
-    new_text: str = Field(min_length=1)
+    new_text: str
 
 
 class PdfEditRequest(BaseModel):

@@ -102,8 +102,35 @@ def test_pdf_editor_replaces_single_text_span(tmp_path: Path) -> None:
         assert _standalone_count(edited[0], "F") == _standalone_count(original[0], "F") - 2
         assert _standalone_count(edited[0], "B") == _standalone_count(original[0], "B") + 2
 
+    blank_info = service.document_info(second_response.source, zoom=1)
+    blank_target = next(
+        span
+        for page in blank_info.pages
+        for span in page.spans
+        if span.text.strip() == "D"
+    )
+
+    blank_response = service.apply_edits(
+        PdfEditRequest(
+            source=blank_info.source,
+            edits=[
+                PdfTextEdit(
+                    page_index=blank_target.page_index,
+                    span_id=blank_target.id,
+                    new_text="",
+                )
+            ],
+        )
+    )
+
+    assert blank_response.status == "success"
+    assert blank_response.output_path == response.output_path
+
+    with fitz.open(original_path) as original, fitz.open(blank_response.output_path) as edited:
+        assert _standalone_count(edited[0], "D") == _standalone_count(original[0], "D") - 1
+
     export_response = service.export_final(
-        PdfExportRequest(source=updated_info.source, filename="成绩单最终版.pdf")
+        PdfExportRequest(source=blank_response.source, filename="成绩单最终版.pdf")
     )
 
     assert export_response.status == "success"

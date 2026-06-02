@@ -398,12 +398,6 @@
           return true;
         }
         const value = newText.value;
-        if (!value.trim()) {
-          if (!options.quiet) {
-            setStatus("修改内容不能为空。", true);
-          }
-          return false;
-        }
         if (value === state.selected.text) {
           if (!options.quiet) {
             setStatus("新内容与原文本一致。", true);
@@ -444,7 +438,7 @@
           const url = `/api/pdf-editor/download?path=${encodeURIComponent(data.output_path)}`;
           await loadDocument(data.source, {
             keepScroll: true,
-            statusText: `已应用第 ${pageNumber} 页：${oldText} 改为 ${value}\n工作副本：${data.source}\n下载：${location.origin}${url}`,
+            statusText: `已应用第 ${pageNumber} 页：${displayText(oldText)} 改为 ${displayText(value)}\n工作副本：${data.source}\n下载：${location.origin}${url}`,
           });
           if (options.selectNext) {
             const nextSpan = findNextSpan(selectedBeforeSave);
@@ -526,6 +520,10 @@
         const name = source.split(/[\\/]/).filter(Boolean).pop() || "document.pdf";
         const stem = name.toLowerCase().endsWith(".pdf") ? name.slice(0, -4) : name;
         return `${stem.replace(/_edited$/i, "")}_edited.pdf`;
+      }
+
+      function displayText(value) {
+        return value === "" ? "空内容" : value;
       }
 
       function downloadCurrent() {
