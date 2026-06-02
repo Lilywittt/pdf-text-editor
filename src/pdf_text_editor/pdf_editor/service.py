@@ -20,6 +20,7 @@ from pdf_text_editor.pdf_editor.models import (
     PdfTextSpan,
     PdfUndoRequest,
     PdfUndoResponse,
+    PdfUploadResponse,
 )
 from pdf_text_editor.settings import Settings
 
@@ -79,6 +80,44 @@ class PdfEditorService:
             page = doc[page_index]
             pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
             return pix.tobytes("png")
+
+    def import_original_pdf(self, filename: str, content: bytes) -> PdfUploadResponse:
+        if not content:
+            return PdfUploadResponse(status="error", reason="empty PDF file")
+
+        safe_name = _safe_pdf_filename(filename, default_stem="document")
+        output_path = self._settings.pdf_original_dir.resolve() / safe_name
+        temp_path = output_path.with_name(f".{output_path.stem}.upload{output_path.suffix}")
+
+        try:
+            with fitz.open(stream=content, filetype="pdf") as doc:
+                if doc.needs_pass:
+                    return PdfUploadResponse(
+                        status="error",
+                        reason="password protected PDF is not supported",
+                    )
+                if doc.page_count < 1:
+                    return PdfUploadResponse(status="error", reason="PDF has no pages")
+        except (fitz.FileDataError, RuntimeError, ValueError):
+            return PdfUploadResponse(status="error", reason="selected file is not a valid PDF")
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        if temp_path.exists():
+            temp_path.unlink()
+
+        try:
+            temp_path.write_bytes(content)
+            temp_path.replace(output_path)
+            self._clear_working_state(output_path)
+        finally:
+            if temp_path.exists():
+                temp_path.unlink()
+
+        return PdfUploadResponse(
+            status="success",
+            output_path=output_path,
+            source=self._source_ref(output_path),
+        )
 
     def apply_edits(self, request: PdfEditRequest) -> PdfEditResponse:
         if not request.edits:
@@ -298,6 +337,14 @@ class PdfEditorService:
         if not snapshots:
             return None
         return snapshots[-1]
+
+    def _clear_working_state(self, source_path: Path) -> None:
+        output_path = self._working_output_path(source_path)
+        if output_path.exists():
+            output_path.unlink()
+        history_dir = self._undo_history_dir(output_path)
+        if history_dir.exists():
+            shutil.rmtree(history_dir)
 
     def _undo_snapshots(self, output_path: Path) -> list[Path]:
         history_dir = self._undo_history_dir(output_path)

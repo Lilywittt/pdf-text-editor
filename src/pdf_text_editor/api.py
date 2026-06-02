@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, Response
 
 from pdf_text_editor.pdf_editor.models import (
@@ -12,6 +12,7 @@ from pdf_text_editor.pdf_editor.models import (
     PdfExportResponse,
     PdfUndoRequest,
     PdfUndoResponse,
+    PdfUploadResponse,
 )
 from pdf_text_editor.pdf_editor.service import PdfEditorService
 from pdf_text_editor.settings import get_settings
@@ -44,6 +45,11 @@ def pdf_document(source: str = "1.pdf", zoom: float = 2.0) -> PdfDocumentInfo:
 def pdf_page_image(page_index: int, source: str = "1.pdf", zoom: float = 2.0) -> Response:
     png = get_pdf_editor().render_page_png(source=source, page_index=page_index, zoom=zoom)
     return Response(content=png, media_type="image/png")
+
+
+@app.post("/api/pdf-editor/upload", response_model=PdfUploadResponse)
+async def pdf_upload(request: Request, filename: str = "document.pdf") -> PdfUploadResponse:
+    return get_pdf_editor().import_original_pdf(filename, await request.body())
 
 
 @app.post("/api/pdf-editor/save", response_model=PdfEditResponse)

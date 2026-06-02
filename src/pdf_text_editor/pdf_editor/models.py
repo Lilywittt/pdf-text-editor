@@ -48,6 +48,13 @@ class PdfEditResponse(BaseModel):
     reason: str | None = None
 
 
+class PdfUploadResponse(BaseModel):
+    status: str
+    output_path: Path | None = None
+    source: str | None = None
+    reason: str | None = None
+
+
 class PdfUndoRequest(BaseModel):
     source: str = "1.pdf"
 

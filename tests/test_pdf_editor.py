@@ -28,8 +28,7 @@ def _standalone_count(page: fitz.Page, value: str) -> int:
     return sum(token == value for token in tokens)
 
 
-def test_pdf_editor_replaces_single_text_span(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
+def _create_settings(workspace: Path) -> Settings:
     settings = Settings(
         WORKSPACE_DIR=workspace,
         PDF_ORIGINAL_DIR=workspace / "documents" / "original",
@@ -38,6 +37,39 @@ def test_pdf_editor_replaces_single_text_span(tmp_path: Path) -> None:
         TMP_DIR=workspace / "tmp",
     )
     settings.ensure_dirs()
+    return settings
+
+
+def test_pdf_editor_imports_selected_pdf_and_resets_working_copy(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    settings = _create_settings(workspace)
+    external_path = tmp_path / "external.pdf"
+    _create_sample_pdf(external_path)
+    stale_working_path = settings.pdf_working_dir / "external.pdf"
+    _create_sample_pdf(stale_working_path)
+    service = PdfEditorService(settings)
+
+    response = service.import_original_pdf("external.pdf", external_path.read_bytes())
+
+    assert response.status == "success"
+    assert response.output_path == settings.pdf_original_dir / "external.pdf"
+    assert response.source == "documents/original/external.pdf"
+    assert response.output_path.exists()
+    assert not stale_working_path.exists()
+
+    info = service.document_info(response.source, zoom=1)
+    assert info.page_count == 1
+    assert info.source == "documents/original/external.pdf"
+
+    invalid_response = service.import_original_pdf("broken.pdf", b"not a pdf")
+    assert invalid_response.status == "error"
+    assert invalid_response.reason == "selected file is not a valid PDF"
+    assert not (settings.pdf_original_dir / "broken.pdf").exists()
+
+
+def test_pdf_editor_replaces_single_text_span(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    settings = _create_settings(workspace)
     original_path = settings.pdf_original_dir / "sample.pdf"
     _create_sample_pdf(original_path)
     service = PdfEditorService(settings)

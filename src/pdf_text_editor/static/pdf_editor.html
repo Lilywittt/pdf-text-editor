@@ -204,8 +204,10 @@
 
         <label for="source">PDF 文件</label>
         <input id="source" value="1.pdf" />
+        <input id="filePicker" type="file" accept="application/pdf,.pdf" hidden />
 
         <div class="row">
+          <button id="browseBtn">选择 PDF</button>
           <button id="loadBtn">加载</button>
           <button id="downloadBtn">下载当前 PDF</button>
         </div>
@@ -257,6 +259,8 @@
       const exportBtn = document.getElementById("exportBtn");
       const undoBtn = document.getElementById("undoBtn");
       const reloadBtn = document.getElementById("reloadBtn");
+      const browseBtn = document.getElementById("browseBtn");
+      const filePicker = document.getElementById("filePicker");
 
       function setStatus(text, isError = false) {
         statusBox.textContent = text;
@@ -271,6 +275,8 @@
         exportBtn.disabled = value;
         undoBtn.disabled = value;
         reloadBtn.disabled = value;
+        browseBtn.disabled = value;
+        filePicker.disabled = value;
         sourceInput.disabled = value;
         finalNameInput.disabled = value;
         newText.disabled = value;
@@ -569,6 +575,44 @@
         window.open(url, "_blank");
       }
 
+      async function importSelectedPdf(file) {
+        if (!file) {
+          return;
+        }
+        if (!file.name.toLowerCase().endsWith(".pdf")) {
+          setStatus("请选择 PDF 文件。", true);
+          return;
+        }
+
+        setBusy(true);
+        setStatus(`正在导入 ${file.name}...`);
+        try {
+          const response = await fetch(`/api/pdf-editor/upload?filename=${encodeURIComponent(file.name)}`, {
+            method: "POST",
+            headers: { "Content-Type": file.type || "application/pdf" },
+            body: file,
+          });
+          const data = await response.json();
+          if (!response.ok || data.status !== "success") {
+            setStatus(data.reason || JSON.stringify(data), true);
+            return;
+          }
+          await loadDocument(data.source, {
+            refreshFinalName: true,
+            statusText: `已导入并加载 ${data.source}。`,
+          });
+        } catch (error) {
+          setStatus(error instanceof Error ? error.message : String(error), true);
+        } finally {
+          filePicker.value = "";
+          setBusy(false);
+        }
+      }
+
+      browseBtn.addEventListener("click", () => filePicker.click());
+      filePicker.addEventListener("change", async (event) => {
+        await importSelectedPdf(event.target.files?.[0]);
+      });
       loadBtn.addEventListener("click", () => loadDocument(null, { refreshFinalName: true }));
       applyBtn.addEventListener("click", applyEdit);
       downloadBtn.addEventListener("click", downloadCurrent);
