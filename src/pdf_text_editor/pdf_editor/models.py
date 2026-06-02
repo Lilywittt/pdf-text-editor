@@ -33,6 +33,8 @@ class PdfTextEdit(BaseModel):
     page_index: int
     span_id: str
     new_text: str
+    x: float | None = None
+    y: float | None = None
 
 
 class PdfEditRequest(BaseModel):

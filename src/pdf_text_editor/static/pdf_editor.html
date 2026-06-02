@@ -116,6 +116,25 @@
         flex: 1;
       }
 
+      .position-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+
+      .position-field {
+        display: grid;
+        grid-template-columns: 22px minmax(0, 1fr);
+        align-items: center;
+        gap: 6px;
+        margin: 0;
+      }
+
+      .position-field span {
+        color: var(--muted);
+        font-size: 12px;
+      }
+
       .status {
         margin-top: 14px;
         padding: 10px;
@@ -169,6 +188,12 @@
       .span.selected {
         border-color: var(--accent);
         background: rgba(15, 118, 110, 0.14);
+        cursor: move;
+      }
+
+      .span.dragging {
+        border-color: var(--accent-strong);
+        background: rgba(15, 118, 110, 0.22);
       }
 
       .meta {
@@ -221,6 +246,18 @@
         <label for="newText">修改为</label>
         <textarea id="newText"></textarea>
 
+        <label for="positionX">位置</label>
+        <div class="position-row">
+          <label class="position-field" for="positionX">
+            <span>X</span>
+            <input id="positionX" type="number" step="0.1" disabled />
+          </label>
+          <label class="position-field" for="positionY">
+            <span>Y</span>
+            <input id="positionY" type="number" step="0.1" disabled />
+          </label>
+        </div>
+
         <div class="row">
           <button class="primary" id="applyBtn">应用修改</button>
           <button id="exportBtn">导出最终 PDF</button>
@@ -244,6 +281,10 @@
         downloadPath: null,
         busy: false,
         saving: false,
+        sourceEdited: false,
+        finalNameEdited: false,
+        drag: null,
+        ignoreNextClick: false,
       };
 
       const viewer = document.getElementById("viewer");
@@ -261,6 +302,8 @@
       const reloadBtn = document.getElementById("reloadBtn");
       const browseBtn = document.getElementById("browseBtn");
       const filePicker = document.getElementById("filePicker");
+      const positionXInput = document.getElementById("positionX");
+      const positionYInput = document.getElementById("positionY");
 
       function setStatus(text, isError = false) {
         statusBox.textContent = text;
@@ -280,12 +323,18 @@
         sourceInput.disabled = value;
         finalNameInput.disabled = value;
         newText.disabled = value;
+        positionXInput.disabled = value || !state.selected;
+        positionYInput.disabled = value || !state.selected;
       }
 
       function resetSelection() {
         state.selected = null;
         selectedText.value = "";
         newText.value = "";
+        positionXInput.value = "";
+        positionYInput.value = "";
+        positionXInput.disabled = true;
+        positionYInput.disabled = true;
         selectionMeta.textContent = "未选择文本。";
       }
 
@@ -319,8 +368,13 @@
           }
           state.doc = await response.json();
           state.downloadPath = state.doc.download_path;
-          sourceInput.value = state.doc.source;
-          if (!finalNameInput.value.trim() || options.refreshFinalName) {
+          if (options.forceSourceInput || (!state.sourceEdited && options.updateSourceInput !== false)) {
+            sourceInput.value = state.doc.source;
+          }
+          if (options.markSourceClean) {
+            state.sourceEdited = false;
+          }
+          if (!state.finalNameEdited && (!finalNameInput.value.trim() || options.refreshFinalName)) {
             finalNameInput.value = defaultFinalName(state.doc.source);
           }
           resetSelection();
@@ -361,25 +415,32 @@
 
       function layoutSpans(page, img, overlay) {
         overlay.innerHTML = "";
-        const scaleX = img.clientWidth / page.width;
-        const scaleY = img.clientHeight / page.height;
         for (const span of page.spans) {
-          const [x0, y0, x1, y1] = span.bbox;
           const item = document.createElement("button");
           item.type = "button";
           item.className = "span";
           item.title = span.text;
           item.dataset.spanId = span.id;
-          item.style.left = `${x0 * scaleX}px`;
-          item.style.top = `${y0 * scaleY}px`;
-          item.style.width = `${Math.max(4, (x1 - x0) * scaleX)}px`;
-          item.style.height = `${Math.max(4, (y1 - y0) * scaleY)}px`;
-          item.addEventListener("click", () => handleSpanClick(span));
+          if (isSelectedSpan(span)) {
+            item.classList.add("selected");
+          }
+          styleSpanElement(item, span, page, img);
+          item.addEventListener("pointerdown", (event) => startDrag(event, span, page, img, item));
+          item.addEventListener("click", () => {
+            if (state.ignoreNextClick) {
+              state.ignoreNextClick = false;
+              return;
+            }
+            handleSpanClick(span);
+          });
           overlay.appendChild(item);
         }
       }
 
       async function handleSpanClick(span) {
+        if (isSelectedSpan(span)) {
+          return;
+        }
         const saved = await applyEdit({ quiet: true });
         if (!saved) {
           return;
@@ -391,12 +452,201 @@
         document.querySelectorAll(".span.selected").forEach((node) => node.classList.remove("selected"));
         const element = document.querySelector(`[data-span-id="${span.id}"]`);
         element?.classList.add("selected");
-        state.selected = span;
+        state.selected = {
+          ...span,
+          bbox: [...span.bbox],
+          origin: [...span.origin],
+          currentOrigin: [...span.origin],
+        };
         selectedText.value = span.text;
         newText.value = span.text;
+        updatePositionInputs();
+        positionXInput.disabled = false;
+        positionYInput.disabled = false;
         selectionMeta.textContent = `第 ${span.page_index + 1} 页 · ${span.font} · ${span.size.toFixed(2)} pt`;
-        newText.focus();
-        newText.select();
+        element?.focus({ preventScroll: true });
+      }
+
+      function isSelectedSpan(span) {
+        return state.selected?.id === span.id && state.selected?.page_index === span.page_index;
+      }
+
+      function styleSpanElement(element, span, page, img) {
+        const [x0, y0, x1, y1] = displayBboxForSpan(span);
+        const scaleX = img.clientWidth / page.width;
+        const scaleY = img.clientHeight / page.height;
+        element.style.left = `${x0 * scaleX}px`;
+        element.style.top = `${y0 * scaleY}px`;
+        element.style.width = `${Math.max(4, (x1 - x0) * scaleX)}px`;
+        element.style.height = `${Math.max(4, (y1 - y0) * scaleY)}px`;
+      }
+
+      function displayBboxForSpan(span) {
+        if (!isSelectedSpan(span)) {
+          return span.bbox;
+        }
+        const deltaX = state.selected.currentOrigin[0] - state.selected.origin[0];
+        const deltaY = state.selected.currentOrigin[1] - state.selected.origin[1];
+        const [x0, y0, x1, y1] = state.selected.bbox;
+        return [x0 + deltaX, y0 + deltaY, x1 + deltaX, y1 + deltaY];
+      }
+
+      function updateSelectedElement() {
+        if (!state.selected) {
+          return;
+        }
+        const context = pageRenderContext(state.selected.page_index);
+        const element = document.querySelector(`[data-span-id="${state.selected.id}"]`);
+        if (!context || !element) {
+          return;
+        }
+        styleSpanElement(element, state.selected, context.page, context.img);
+      }
+
+      function pageRenderContext(pageIndex) {
+        const page = state.doc?.pages?.[pageIndex];
+        const overlay = document.querySelector(`.overlay[data-page-index="${pageIndex}"]`);
+        const img = overlay?.previousElementSibling;
+        if (!page || !overlay || !img) {
+          return null;
+        }
+        return {
+          page,
+          overlay,
+          img,
+          scaleX: img.clientWidth / page.width,
+          scaleY: img.clientHeight / page.height,
+        };
+      }
+
+      function updatePositionInputs() {
+        if (!state.selected) {
+          return;
+        }
+        positionXInput.value = state.selected.currentOrigin[0].toFixed(2);
+        positionYInput.value = state.selected.currentOrigin[1].toFixed(2);
+      }
+
+      function syncPositionFromInputs() {
+        if (!state.selected) {
+          return true;
+        }
+        const x = Number(positionXInput.value);
+        const y = Number(positionYInput.value);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          setStatus("位置坐标必须是数字。", true);
+          return false;
+        }
+        moveSelectedToOrigin(x, y, { silent: true });
+        return true;
+      }
+
+      function selectedPositionChanged() {
+        if (!state.selected) {
+          return false;
+        }
+        const [x, y] = state.selected.currentOrigin;
+        const [originalX, originalY] = state.selected.origin;
+        return Math.abs(x - originalX) > 0.01 || Math.abs(y - originalY) > 0.01;
+      }
+
+      function moveSelectedByScreenPixels(deltaX, deltaY) {
+        if (!state.selected) {
+          return;
+        }
+        const context = pageRenderContext(state.selected.page_index);
+        if (!context) {
+          return;
+        }
+        moveSelectedToOrigin(
+          state.selected.currentOrigin[0] + deltaX / context.scaleX,
+          state.selected.currentOrigin[1] + deltaY / context.scaleY,
+        );
+      }
+
+      function moveSelectedToOrigin(x, y, options = {}) {
+        if (!state.selected) {
+          return;
+        }
+        const [targetX, targetY] = clampOriginToPage(x, y);
+        state.selected.currentOrigin = [targetX, targetY];
+        updatePositionInputs();
+        updateSelectedElement();
+        if (!options.silent) {
+          setStatus(`位置：X ${targetX.toFixed(2)}，Y ${targetY.toFixed(2)}。点击应用修改保存。`);
+        }
+      }
+
+      function clampOriginToPage(x, y) {
+        const page = state.doc.pages[state.selected.page_index];
+        const [x0, y0, x1, y1] = state.selected.bbox;
+        const [originX, originY] = state.selected.origin;
+        const minX = originX - x0;
+        const maxX = originX + page.width - x1;
+        const minY = originY - y0;
+        const maxY = originY + page.height - y1;
+        return [clamp(x, minX, maxX), clamp(y, minY, maxY)];
+      }
+
+      function clamp(value, min, max) {
+        return Math.min(max, Math.max(min, value));
+      }
+
+      function startDrag(event, span, page, img, element) {
+        if (!isSelectedSpan(span) || state.busy) {
+          return;
+        }
+        event.preventDefault();
+        element.focus({ preventScroll: true });
+        element.classList.add("dragging");
+        element.setPointerCapture(event.pointerId);
+        state.drag = {
+          pointerId: event.pointerId,
+          element,
+          scaleX: img.clientWidth / page.width,
+          scaleY: img.clientHeight / page.height,
+          startClientX: event.clientX,
+          startClientY: event.clientY,
+          startOrigin: [...state.selected.currentOrigin],
+          moved: false,
+        };
+        element.addEventListener("pointermove", handleDragMove);
+        element.addEventListener("pointerup", finishDrag);
+        element.addEventListener("pointercancel", finishDrag);
+      }
+
+      function handleDragMove(event) {
+        if (!state.drag || event.pointerId !== state.drag.pointerId) {
+          return;
+        }
+        const deltaX = event.clientX - state.drag.startClientX;
+        const deltaY = event.clientY - state.drag.startClientY;
+        if (Math.abs(deltaX) > 0 || Math.abs(deltaY) > 0) {
+          state.drag.moved = true;
+        }
+        moveSelectedToOrigin(
+          state.drag.startOrigin[0] + deltaX / state.drag.scaleX,
+          state.drag.startOrigin[1] + deltaY / state.drag.scaleY,
+          { silent: true },
+        );
+      }
+
+      function finishDrag(event) {
+        if (!state.drag || event.pointerId !== state.drag.pointerId) {
+          return;
+        }
+        const { element, moved } = state.drag;
+        element.classList.remove("dragging");
+        element.removeEventListener("pointermove", handleDragMove);
+        element.removeEventListener("pointerup", finishDrag);
+        element.removeEventListener("pointercancel", finishDrag);
+        state.drag = null;
+        if (moved && state.selected) {
+          state.ignoreNextClick = true;
+          setStatus(
+            `位置：X ${state.selected.currentOrigin[0].toFixed(2)}，Y ${state.selected.currentOrigin[1].toFixed(2)}。点击应用修改保存。`,
+          );
+        }
       }
 
       async function applyEdit(options = {}) {
@@ -407,7 +657,11 @@
           return true;
         }
         const value = newText.value;
-        if (value === state.selected.text) {
+        if (!syncPositionFromInputs()) {
+          return false;
+        }
+        const positionChanged = selectedPositionChanged();
+        if (value === state.selected.text && !positionChanged) {
           if (!options.quiet) {
             setStatus("新内容与原文本一致。", true);
           }
@@ -421,6 +675,8 @@
         const selectedBeforeSave = state.selected;
         const oldText = state.selected.text;
         const pageNumber = state.selected.page_index + 1;
+        const targetX = state.selected.currentOrigin[0];
+        const targetY = state.selected.currentOrigin[1];
         setBusy(true);
         setStatus("正在应用修改...");
         try {
@@ -434,6 +690,8 @@
                   page_index: state.selected.page_index,
                   span_id: state.selected.id,
                   new_text: value,
+                  x: targetX,
+                  y: targetY,
                 },
               ],
             }),
@@ -445,9 +703,16 @@
           }
 
           const url = `/api/pdf-editor/download?path=${encodeURIComponent(data.output_path)}`;
+          const changes = [];
+          if (value !== oldText) {
+            changes.push(`${displayText(oldText)} 改为 ${displayText(value)}`);
+          }
+          if (positionChanged) {
+            changes.push(`移动到 X ${targetX.toFixed(2)}，Y ${targetY.toFixed(2)}`);
+          }
           await loadDocument(data.source, {
             keepScroll: true,
-            statusText: `已应用第 ${pageNumber} 页：${displayText(oldText)} 改为 ${displayText(value)}\n工作副本：${data.source}\n下载：${location.origin}${url}`,
+            statusText: `已应用第 ${pageNumber} 页：${changes.join("；")}\n工作副本：${data.source}\n下载：${location.origin}${url}`,
           });
           if (options.selectNext) {
             const nextSpan = findNextSpan(selectedBeforeSave);
@@ -599,6 +864,8 @@
           }
           await loadDocument(data.source, {
             refreshFinalName: true,
+            forceSourceInput: true,
+            markSourceClean: true,
             statusText: `已导入并加载 ${data.source}。`,
           });
         } catch (error) {
@@ -609,6 +876,38 @@
         }
       }
 
+      function handleNudgeKey(event) {
+        if (!state.selected || state.busy || event.ctrlKey || event.metaKey || event.altKey) {
+          return false;
+        }
+        const deltas = {
+          ArrowLeft: [-1, 0],
+          ArrowRight: [1, 0],
+          ArrowUp: [0, -1],
+          ArrowDown: [0, 1],
+        };
+        const delta = deltas[event.key];
+        if (!delta) {
+          return false;
+        }
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag === "INPUT" || activeTag === "TEXTAREA") {
+          return false;
+        }
+        const step = event.shiftKey ? 10 : 1;
+        event.preventDefault();
+        moveSelectedByScreenPixels(delta[0] * step, delta[1] * step);
+        return true;
+      }
+
+      sourceInput.addEventListener("input", () => {
+        state.sourceEdited = true;
+      });
+      finalNameInput.addEventListener("input", () => {
+        state.finalNameEdited = true;
+      });
+      positionXInput.addEventListener("change", syncPositionFromInputs);
+      positionYInput.addEventListener("change", syncPositionFromInputs);
       browseBtn.addEventListener("click", () => filePicker.click());
       filePicker.addEventListener("change", async (event) => {
         await importSelectedPdf(event.target.files?.[0]);
@@ -629,6 +928,9 @@
         }
       });
       document.addEventListener("keydown", async (event) => {
+        if (handleNudgeKey(event)) {
+          return;
+        }
         if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "z") {
           return;
         }

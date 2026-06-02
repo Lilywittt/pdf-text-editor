@@ -67,6 +67,70 @@ def test_pdf_editor_imports_selected_pdf_and_resets_working_copy(tmp_path: Path)
     assert not (settings.pdf_original_dir / "broken.pdf").exists()
 
 
+def test_pdf_editor_moves_text_span_position(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    settings = _create_settings(workspace)
+    original_path = settings.pdf_original_dir / "sample.pdf"
+    _create_sample_pdf(original_path)
+    service = PdfEditorService(settings)
+
+    info = service.document_info("sample.pdf", zoom=1)
+    target = next(
+        span
+        for page in info.pages
+        for span in page.spans
+        if span.text.strip() == "D"
+    )
+    target_x = target.origin[0] + 24
+    target_y = target.origin[1] + 18
+
+    response = service.apply_edits(
+        PdfEditRequest(
+            source="sample.pdf",
+            edits=[
+                PdfTextEdit(
+                    page_index=target.page_index,
+                    span_id=target.id,
+                    new_text=target.text,
+                    x=target_x,
+                    y=target_y,
+                )
+            ],
+        )
+    )
+
+    assert response.status == "success"
+    assert response.output_path == settings.pdf_working_dir / "sample.pdf"
+
+    updated_info = service.document_info(response.source, zoom=1)
+    moved = next(
+        span
+        for page in updated_info.pages
+        for span in page.spans
+        if span.text.strip() == "D"
+    )
+    assert abs(moved.origin[0] - target_x) < 1
+    assert abs(moved.origin[1] - target_y) < 1
+
+    invalid_response = service.apply_edits(
+        PdfEditRequest(
+            source=response.source,
+            edits=[
+                PdfTextEdit(
+                    page_index=moved.page_index,
+                    span_id=moved.id,
+                    new_text=moved.text,
+                    x=-100,
+                    y=moved.origin[1],
+                )
+            ],
+        )
+    )
+
+    assert invalid_response.status == "error"
+    assert invalid_response.reason == "text position must stay inside page bounds"
+
+
 def test_pdf_editor_replaces_single_text_span(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     settings = _create_settings(workspace)

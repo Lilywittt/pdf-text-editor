@@ -146,7 +146,10 @@ class PdfEditorService:
                     )
                     if context is None:
                         continue
-                    self._replace_span(doc[edit.page_index], context, edit)
+                    try:
+                        self._replace_span(doc[edit.page_index], context, edit)
+                    except ValueError as error:
+                        return PdfEditResponse(status="error", reason=str(error))
                     edited_count += 1
 
                 if edited_count == 0:
@@ -212,6 +215,10 @@ class PdfEditorService:
 
     def _replace_span(self, page: fitz.Page, context: SpanContext, edit: PdfTextEdit) -> None:
         span = context.span
+        target_origin = None
+        if edit.new_text != "":
+            target_origin = _target_origin(page, span, edit)
+
         rect = fitz.Rect(span.bbox)
         page.add_redact_annot(rect + (-0.8, -0.8, 0.8, 0.8), fill=(1, 1, 1), cross_out=False)
         page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=0, text=0)
@@ -224,7 +231,7 @@ class PdfEditorService:
         font_digest = hashlib.sha1(f"{span.font}|{fontfile}".encode()).hexdigest()[:10]
         fontname = f"editfont_{font_digest}"
         page.insert_text(
-            span.origin,
+            target_origin,
             edit.new_text,
             fontname=fontname,
             fontfile=str(fontfile) if fontfile else None,
@@ -407,6 +414,25 @@ def _pdf_color(color: int) -> tuple[float, float, float]:
     green = ((color >> 8) & 255) / 255
     blue = (color & 255) / 255
     return red, green, blue
+
+
+def _target_origin(page: fitz.Page, span: PdfTextSpan, edit: PdfTextEdit) -> fitz.Point:
+    target_x = span.origin[0] if edit.x is None else edit.x
+    target_y = span.origin[1] if edit.y is None else edit.y
+    delta_x = target_x - span.origin[0]
+    delta_y = target_y - span.origin[1]
+    target_bbox = fitz.Rect(span.bbox) + (delta_x, delta_y, delta_x, delta_y)
+    page_rect = page.rect
+
+    if (
+        target_bbox.x0 < page_rect.x0
+        or target_bbox.y0 < page_rect.y0
+        or target_bbox.x1 > page_rect.x1
+        or target_bbox.y1 > page_rect.y1
+    ):
+        raise ValueError("text position must stay inside page bounds")
+
+    return fitz.Point(target_x, target_y)
 
 
 def _safe_filename_part(value: str) -> str:
