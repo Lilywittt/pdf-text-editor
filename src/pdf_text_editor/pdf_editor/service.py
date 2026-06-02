@@ -1,0 +1,308 @@
+from __future__ import annotations
+
+import hashlib
+import re
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import quote
+
+import fitz
+
+from pdf_text_editor.pdf_editor.models import (
+    PdfDocumentInfo,
+    PdfEditRequest,
+    PdfEditResponse,
+    PdfExportRequest,
+    PdfExportResponse,
+    PdfPageInfo,
+    PdfTextEdit,
+    PdfTextSpan,
+)
+from pdf_text_editor.settings import Settings
+
+FONT_CANDIDATES = {
+    "simsun": Path("C:/Windows/Fonts/simsun.ttc"),
+    "stzhongsong": Path("C:/Windows/Fonts/STZHONGS.TTF"),
+    "dengxian": Path("C:/Windows/Fonts/Deng.ttf"),
+    "dengxian-bold": Path("C:/Windows/Fonts/Dengb.ttf"),
+    "simhei": Path("C:/Windows/Fonts/simhei.ttf"),
+    "msyh": Path("C:/Windows/Fonts/msyh.ttc"),
+    "times": Path("C:/Windows/Fonts/times.ttf"),
+    "arial": Path("C:/Windows/Fonts/arial.ttf"),
+}
+
+
+@dataclass(frozen=True)
+class SpanContext:
+    span: PdfTextSpan
+    line_bbox: tuple[float, float, float, float]
+
+
+class PdfEditorService:
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+
+    def document_info(self, source: str = "1.pdf", zoom: float = 2.0) -> PdfDocumentInfo:
+        pdf_path = self._resolve_pdf(source)
+        source_ref = self._source_ref(pdf_path)
+        version = pdf_path.stat().st_mtime_ns
+        with fitz.open(pdf_path) as doc:
+            pages: list[PdfPageInfo] = []
+            for page_index, page in enumerate(doc):
+                spans = [context.span for context in self._extract_spans(page, page_index)]
+                pages.append(
+                    PdfPageInfo(
+                        page_index=page_index,
+                        width=float(page.rect.width),
+                        height=float(page.rect.height),
+                        image_url=(
+                            f"/api/pdf-editor/page-image/{page_index}"
+                            f"?source={quote(source_ref)}&zoom={zoom}&v={version}"
+                        ),
+                        spans=spans,
+                    )
+                )
+        return PdfDocumentInfo(
+            source=source_ref,
+            download_path=pdf_path,
+            page_count=len(pages),
+            pages=pages,
+        )
+
+    def render_page_png(self, source: str, page_index: int, zoom: float = 2.0) -> bytes:
+        pdf_path = self._resolve_pdf(source)
+        with fitz.open(pdf_path) as doc:
+            page = doc[page_index]
+            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+            return pix.tobytes("png")
+
+    def apply_edits(self, request: PdfEditRequest) -> PdfEditResponse:
+        if not request.edits:
+            return PdfEditResponse(status="error", reason="no edits supplied")
+
+        source_path = self._resolve_pdf(request.source)
+        output_path = self._working_output_path(source_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = output_path.with_name(f".{output_path.stem}.tmp{output_path.suffix}")
+        if temp_path.exists():
+            temp_path.unlink()
+
+        try:
+            with fitz.open(source_path) as doc:
+                contexts_by_page = {
+                    page_index: self._extract_spans(doc[page_index], page_index)
+                    for page_index in sorted({edit.page_index for edit in request.edits})
+                }
+
+                edited_count = 0
+                for edit in request.edits:
+                    contexts = contexts_by_page.get(edit.page_index, [])
+                    context = next(
+                        (item for item in contexts if item.span.id == edit.span_id),
+                        None,
+                    )
+                    if context is None:
+                        continue
+                    self._replace_span(doc[edit.page_index], context, edit)
+                    edited_count += 1
+
+                if edited_count == 0:
+                    return PdfEditResponse(status="error", reason="no matching spans")
+
+                doc.save(temp_path, garbage=4, deflate=True)
+
+            temp_path.replace(output_path)
+        finally:
+            if temp_path.exists():
+                temp_path.unlink()
+
+        return PdfEditResponse(
+            status="success",
+            output_path=output_path,
+            source=self._source_ref(output_path),
+            edited_count=edited_count,
+        )
+
+    def export_final(self, request: PdfExportRequest) -> PdfExportResponse:
+        source_path = self._resolve_pdf(request.source)
+        final_path = self._final_output_path(source_path, request.filename)
+        final_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = final_path.with_name(f".{final_path.stem}.tmp{final_path.suffix}")
+        if temp_path.exists():
+            temp_path.unlink()
+
+        try:
+            shutil.copyfile(source_path, temp_path)
+            temp_path.replace(final_path)
+        finally:
+            if temp_path.exists():
+                temp_path.unlink()
+
+        return PdfExportResponse(status="success", output_path=final_path)
+
+    def _replace_span(self, page: fitz.Page, context: SpanContext, edit: PdfTextEdit) -> None:
+        span = context.span
+        rect = fitz.Rect(span.bbox)
+        page.add_redact_annot(rect + (-0.8, -0.8, 0.8, 0.8), fill=(1, 1, 1), cross_out=False)
+        page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_NONE, graphics=0, text=0)
+
+        fontfile = self._font_file(span.font)
+        color = _pdf_color(span.color)
+        font_digest = hashlib.sha1(f"{span.font}|{fontfile}".encode()).hexdigest()[:10]
+        fontname = f"editfont_{font_digest}"
+        page.insert_text(
+            span.origin,
+            edit.new_text,
+            fontname=fontname,
+            fontfile=str(fontfile) if fontfile else None,
+            fontsize=span.size,
+            color=color,
+            overlay=True,
+        )
+
+    def _extract_spans(self, page: fitz.Page, page_index: int) -> list[SpanContext]:
+        raw = page.get_text("dict")
+        contexts: list[SpanContext] = []
+        ordinal = 0
+        for block in raw.get("blocks", []):
+            for line in block.get("lines", []):
+                line_bbox = tuple(float(value) for value in line.get("bbox", (0, 0, 0, 0)))
+                for span in line.get("spans", []):
+                    text = str(span.get("text", ""))
+                    if not text.strip():
+                        continue
+                    span_id = f"p{page_index}-s{ordinal}"
+                    ordinal += 1
+                    contexts.append(
+                        SpanContext(
+                            span=PdfTextSpan(
+                                id=span_id,
+                                page_index=page_index,
+                                text=text,
+                                bbox=tuple(float(value) for value in span["bbox"]),
+                                origin=tuple(float(value) for value in span.get("origin", (0, 0))),
+                                font=str(span.get("font", "")),
+                                size=float(span.get("size", 11)),
+                                color=int(span.get("color", 0)),
+                            ),
+                            line_bbox=line_bbox,
+                        )
+                    )
+        return contexts
+
+    def _resolve_pdf(self, source: str) -> Path:
+        workspace = self._settings.workspace_dir.resolve()
+        original_dir = self._settings.pdf_original_dir.resolve()
+        working_dir = self._settings.pdf_working_dir.resolve()
+        final_dir = self._settings.pdf_final_dir.resolve()
+
+        raw_path = Path(source)
+        candidates = []
+        if raw_path.is_absolute():
+            candidates.append(raw_path)
+        else:
+            candidates.extend(
+                [
+                    workspace / raw_path,
+                    original_dir / raw_path,
+                    working_dir / raw_path,
+                    final_dir / raw_path,
+                ]
+            )
+
+        pdf_path = next(
+            (candidate.resolve() for candidate in candidates if candidate.exists()),
+            None,
+        )
+        if pdf_path is None:
+            pdf_path = candidates[0].resolve()
+
+        allowed_roots = (workspace, original_dir, working_dir, final_dir)
+        allowed = any(
+            pdf_path == root or root in pdf_path.parents
+            for root in allowed_roots
+        )
+        if not allowed:
+            raise ValueError("PDF path must stay inside the configured PDF directories")
+        if pdf_path.suffix.lower() != ".pdf":
+            raise ValueError("source must be a PDF")
+        if not pdf_path.exists():
+            raise FileNotFoundError(pdf_path)
+        return pdf_path
+
+    def _working_output_path(self, source_path: Path) -> Path:
+        resolved = source_path.resolve()
+        working_dir = self._settings.pdf_working_dir.resolve()
+        if resolved == working_dir or working_dir in resolved.parents:
+            return resolved
+
+        relative = self._pdf_relative_path(resolved)
+        return working_dir / relative
+
+    def _final_output_path(self, source_path: Path, filename: str | None = None) -> Path:
+        relative = self._pdf_relative_path(source_path.resolve())
+        if filename:
+            final_name = _safe_pdf_filename(filename, default_stem=f"{relative.stem}_edited")
+        else:
+            final_name = f"{relative.stem}_edited.pdf"
+        return self._settings.pdf_final_dir.resolve() / relative.with_name(final_name)
+
+    def _pdf_relative_path(self, pdf_path: Path) -> Path:
+        for root in (
+            self._settings.pdf_original_dir.resolve(),
+            self._settings.pdf_working_dir.resolve(),
+            self._settings.pdf_final_dir.resolve(),
+        ):
+            try:
+                return Path(
+                    *(_safe_filename_part(part) for part in pdf_path.relative_to(root).parts)
+                )
+            except ValueError:
+                continue
+
+        try:
+            return Path(
+                *(
+                    _safe_filename_part(part)
+                    for part in pdf_path.relative_to(self._settings.workspace_dir.resolve()).parts
+                )
+            )
+        except ValueError:
+            return Path(f"{_safe_filename_part(pdf_path.stem)}.pdf")
+
+    def _source_ref(self, pdf_path: Path) -> str:
+        workspace = self._settings.workspace_dir.resolve()
+        try:
+            return pdf_path.resolve().relative_to(workspace).as_posix()
+        except ValueError:
+            return str(pdf_path.resolve())
+
+    @staticmethod
+    def _font_file(font_name: str) -> Path | None:
+        normalized = font_name.lower()
+        for key, path in FONT_CANDIDATES.items():
+            if key in normalized and path.exists():
+                return path
+        for path in FONT_CANDIDATES.values():
+            if path.exists():
+                return path
+        return None
+
+
+def _pdf_color(color: int) -> tuple[float, float, float]:
+    red = ((color >> 16) & 255) / 255
+    green = ((color >> 8) & 255) / 255
+    blue = (color & 255) / 255
+    return red, green, blue
+
+
+def _safe_filename_part(value: str) -> str:
+    safe = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", value).strip(" ._")
+    return safe or "document"
+
+
+def _safe_pdf_filename(value: str, default_stem: str) -> str:
+    name = Path(value).name.strip()
+    stem = _safe_filename_part(Path(name).stem or default_stem)
+    return f"{stem}.pdf"

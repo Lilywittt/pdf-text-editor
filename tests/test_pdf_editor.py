@@ -1,0 +1,113 @@
+from pathlib import Path
+
+import fitz
+
+from pdf_text_editor.pdf_editor.models import PdfEditRequest, PdfExportRequest, PdfTextEdit
+from pdf_text_editor.pdf_editor.service import PdfEditorService
+from pdf_text_editor.settings import Settings
+
+
+def _create_sample_pdf(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "D", fontsize=12)
+    page.insert_text((72, 96), "F", fontsize=12)
+    page.insert_text((72, 120), "F", fontsize=12)
+    page.insert_text((72, 144), "B", fontsize=12)
+    doc.save(path)
+
+
+def _standalone_count(page: fitz.Page, value: str) -> int:
+    tokens = [line.strip() for line in page.get_text().splitlines()]
+    return sum(token == value for token in tokens)
+
+
+def test_pdf_editor_replaces_single_text_span(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    settings = Settings(
+        WORKSPACE_DIR=workspace,
+        PDF_ORIGINAL_DIR=workspace / "documents" / "original",
+        PDF_WORKING_DIR=workspace / "outputs" / "working",
+        PDF_FINAL_DIR=workspace / "outputs" / "final",
+        TMP_DIR=workspace / "tmp",
+    )
+    settings.ensure_dirs()
+    original_path = settings.pdf_original_dir / "sample.pdf"
+    _create_sample_pdf(original_path)
+    service = PdfEditorService(settings)
+
+    info = service.document_info("sample.pdf", zoom=1)
+    assert info.page_count == 1
+    assert info.source == "documents/original/sample.pdf"
+
+    target = next(
+        span
+        for page in info.pages
+        for span in page.spans
+        if span.text.strip() == "F"
+    )
+
+    response = service.apply_edits(
+        PdfEditRequest(
+            source="sample.pdf",
+            edits=[
+                PdfTextEdit(
+                    page_index=target.page_index,
+                    span_id=target.id,
+                    new_text="B",
+                )
+            ],
+        )
+    )
+
+    assert response.status == "success"
+    assert response.edited_count == 1
+    assert response.output_path is not None
+    assert response.output_path == settings.pdf_working_dir / "sample.pdf"
+    assert response.source == "outputs/working/sample.pdf"
+
+    with fitz.open(original_path) as original, fitz.open(response.output_path) as edited:
+        assert edited.page_count == original.page_count
+        assert _standalone_count(edited[0], "F") == _standalone_count(original[0], "F") - 1
+        assert _standalone_count(edited[0], "B") == _standalone_count(original[0], "B") + 1
+        assert len(edited[0].get_images(full=True)) == len(original[0].get_images(full=True))
+
+    updated_info = service.document_info(response.source, zoom=1)
+    second_target = next(
+        span
+        for page in updated_info.pages
+        for span in page.spans
+        if span.text.strip() == "F"
+    )
+
+    second_response = service.apply_edits(
+        PdfEditRequest(
+            source=updated_info.source,
+            edits=[
+                PdfTextEdit(
+                    page_index=second_target.page_index,
+                    span_id=second_target.id,
+                    new_text="B",
+                )
+            ],
+        )
+    )
+
+    assert second_response.status == "success"
+    assert second_response.output_path == response.output_path
+    assert sorted(path.name for path in settings.pdf_working_dir.glob("*.pdf")) == ["sample.pdf"]
+
+    with fitz.open(original_path) as original, fitz.open(second_response.output_path) as edited:
+        assert _standalone_count(edited[0], "F") == _standalone_count(original[0], "F") - 2
+        assert _standalone_count(edited[0], "B") == _standalone_count(original[0], "B") + 2
+
+    export_response = service.export_final(
+        PdfExportRequest(source=updated_info.source, filename="成绩单最终版.pdf")
+    )
+
+    assert export_response.status == "success"
+    assert export_response.output_path == settings.pdf_final_dir / "成绩单最终版.pdf"
+    assert sorted(path.name for path in settings.pdf_final_dir.glob("*.pdf")) == [
+        "成绩单最终版.pdf"
+    ]

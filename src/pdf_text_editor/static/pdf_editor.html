@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PDF Text Editor</title>
+    <style>
+      :root {
+        --bg: #f6f7f9;
+        --panel: #ffffff;
+        --text: #1d2433;
+        --muted: #5f6b7a;
+        --line: #d8dee8;
+        --accent: #0f766e;
+        --accent-strong: #115e59;
+        --danger: #b42318;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family:
+          "Microsoft YaHei",
+          "Segoe UI",
+          Arial,
+          sans-serif;
+        font-size: 14px;
+      }
+
+      .app {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 360px;
+        min-height: 100vh;
+      }
+
+      .viewer {
+        overflow: auto;
+        padding: 20px;
+      }
+
+      .side {
+        border-left: 1px solid var(--line);
+        background: var(--panel);
+        padding: 18px;
+        position: sticky;
+        top: 0;
+        height: 100vh;
+        overflow: auto;
+      }
+
+      h1 {
+        font-size: 18px;
+        line-height: 1.3;
+        margin: 0 0 14px;
+      }
+
+      label {
+        display: block;
+        color: var(--muted);
+        font-size: 12px;
+        margin: 14px 0 6px;
+      }
+
+      input,
+      textarea {
+        width: 100%;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 9px 10px;
+        font: inherit;
+        background: #fff;
+      }
+
+      textarea {
+        min-height: 88px;
+        resize: vertical;
+      }
+
+      button {
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: #fff;
+        color: var(--text);
+        padding: 9px 12px;
+        font: inherit;
+        cursor: pointer;
+      }
+
+      button:disabled {
+        cursor: wait;
+        opacity: 0.62;
+      }
+
+      button.primary {
+        border-color: var(--accent);
+        background: var(--accent);
+        color: #fff;
+      }
+
+      button.primary:hover {
+        background: var(--accent-strong);
+      }
+
+      .row {
+        display: flex;
+        gap: 8px;
+        margin-top: 12px;
+      }
+
+      .row button {
+        flex: 1;
+      }
+
+      .status {
+        margin-top: 14px;
+        padding: 10px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        color: var(--muted);
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+
+      .status.error {
+        color: var(--danger);
+        border-color: #f3b3ad;
+      }
+
+      .page {
+        position: relative;
+        width: fit-content;
+        margin: 0 auto 22px;
+        background: white;
+        box-shadow: 0 1px 8px rgba(12, 18, 28, 0.12);
+      }
+
+      .page img {
+        display: block;
+        max-width: min(100%, 1040px);
+        height: auto;
+      }
+
+      .overlay {
+        position: absolute;
+        inset: 0;
+      }
+
+      .span {
+        position: absolute;
+        border: 1px solid transparent;
+        border-radius: 0;
+        background: rgba(15, 118, 110, 0);
+        font-size: 0;
+        line-height: 0;
+        margin: 0;
+        padding: 0;
+      }
+
+      .span:hover {
+        border-color: rgba(15, 118, 110, 0.75);
+        background: rgba(15, 118, 110, 0.08);
+      }
+
+      .span.selected {
+        border-color: var(--accent);
+        background: rgba(15, 118, 110, 0.14);
+      }
+
+      .meta {
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.5;
+        margin-top: 8px;
+      }
+
+      .status a {
+        color: var(--accent);
+      }
+
+      @media (max-width: 900px) {
+        .app {
+          grid-template-columns: 1fr;
+        }
+
+        .side {
+          position: static;
+          height: auto;
+          border-left: 0;
+          border-top: 1px solid var(--line);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="app">
+      <section class="viewer" id="viewer"></section>
+      <aside class="side">
+        <h1>PDF 文字编辑</h1>
+
+        <label for="source">PDF 文件</label>
+        <input id="source" value="1.pdf" />
+
+        <div class="row">
+          <button id="loadBtn">加载</button>
+          <button id="downloadBtn">下载当前 PDF</button>
+        </div>
+
+        <label for="finalName">最终文件名</label>
+        <input id="finalName" value="1_edited.pdf" />
+
+        <label for="selectedText">选中文本</label>
+        <textarea id="selectedText" readonly></textarea>
+
+        <label for="newText">修改为</label>
+        <textarea id="newText"></textarea>
+
+        <div class="row">
+          <button class="primary" id="applyBtn">应用修改</button>
+          <button id="exportBtn">导出最终 PDF</button>
+        </div>
+
+        <div class="row">
+          <button id="reloadBtn">重新加载</button>
+        </div>
+
+        <div class="meta" id="selectionMeta">未选择文本。</div>
+
+        <div class="status" id="status">加载后点击页面文字即可编辑。</div>
+      </aside>
+    </main>
+
+    <script>
+      const state = {
+        doc: null,
+        selected: null,
+        downloadPath: null,
+        busy: false,
+        saving: false,
+      };
+
+      const viewer = document.getElementById("viewer");
+      const statusBox = document.getElementById("status");
+      const sourceInput = document.getElementById("source");
+      const finalNameInput = document.getElementById("finalName");
+      const selectedText = document.getElementById("selectedText");
+      const newText = document.getElementById("newText");
+      const selectionMeta = document.getElementById("selectionMeta");
+      const loadBtn = document.getElementById("loadBtn");
+      const downloadBtn = document.getElementById("downloadBtn");
+      const applyBtn = document.getElementById("applyBtn");
+      const exportBtn = document.getElementById("exportBtn");
+      const reloadBtn = document.getElementById("reloadBtn");
+
+      function setStatus(text, isError = false) {
+        statusBox.textContent = text;
+        statusBox.classList.toggle("error", isError);
+      }
+
+      function setBusy(value) {
+        state.busy = value;
+        loadBtn.disabled = value;
+        downloadBtn.disabled = value;
+        applyBtn.disabled = value;
+        exportBtn.disabled = value;
+        reloadBtn.disabled = value;
+        sourceInput.disabled = value;
+        finalNameInput.disabled = value;
+        newText.disabled = value;
+      }
+
+      function resetSelection() {
+        state.selected = null;
+        selectedText.value = "";
+        newText.value = "";
+        selectionMeta.textContent = "未选择文本。";
+      }
+
+      function readScrollState() {
+        return {
+          viewerTop: viewer.scrollTop,
+          windowX: window.scrollX,
+          windowY: window.scrollY,
+        };
+      }
+
+      function restoreScrollState(scrollState) {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            viewer.scrollTop = scrollState.viewerTop;
+            window.scrollTo(scrollState.windowX, scrollState.windowY);
+          });
+        });
+      }
+
+      async function loadDocument(sourceOverride = null, options = {}) {
+        const source = sourceOverride || sourceInput.value.trim() || "1.pdf";
+        const scrollState = options.keepScroll ? readScrollState() : null;
+        setBusy(true);
+        setStatus("正在加载 PDF...");
+        try {
+          const response = await fetch(`/api/pdf-editor/document?source=${encodeURIComponent(source)}&zoom=2`);
+          if (!response.ok) {
+            setStatus(await response.text(), true);
+            return;
+          }
+          state.doc = await response.json();
+          state.downloadPath = state.doc.download_path;
+          sourceInput.value = state.doc.source;
+          if (!finalNameInput.value.trim() || options.refreshFinalName) {
+            finalNameInput.value = defaultFinalName(state.doc.source);
+          }
+          resetSelection();
+          renderDocument();
+          if (scrollState) {
+            restoreScrollState(scrollState);
+          }
+          setStatus(options.statusText || `已加载 ${state.doc.source}，共 ${state.doc.page_count} 页。`);
+        } catch (error) {
+          setStatus(error instanceof Error ? error.message : String(error), true);
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      function renderDocument() {
+        viewer.innerHTML = "";
+        for (const page of state.doc.pages) {
+          const pageEl = document.createElement("div");
+          pageEl.className = "page";
+
+          const img = document.createElement("img");
+          img.src = page.image_url;
+          img.alt = `page ${page.page_index + 1}`;
+          img.width = Math.round(page.width * 2);
+          img.height = Math.round(page.height * 2);
+
+          const overlay = document.createElement("div");
+          overlay.className = "overlay";
+          overlay.dataset.pageIndex = page.page_index;
+
+          img.addEventListener("load", () => layoutSpans(page, img, overlay));
+          pageEl.appendChild(img);
+          pageEl.appendChild(overlay);
+          viewer.appendChild(pageEl);
+        }
+      }
+
+      function layoutSpans(page, img, overlay) {
+        overlay.innerHTML = "";
+        const scaleX = img.clientWidth / page.width;
+        const scaleY = img.clientHeight / page.height;
+        for (const span of page.spans) {
+          const [x0, y0, x1, y1] = span.bbox;
+          const item = document.createElement("button");
+          item.type = "button";
+          item.className = "span";
+          item.title = span.text;
+          item.dataset.spanId = span.id;
+          item.style.left = `${x0 * scaleX}px`;
+          item.style.top = `${y0 * scaleY}px`;
+          item.style.width = `${Math.max(4, (x1 - x0) * scaleX)}px`;
+          item.style.height = `${Math.max(4, (y1 - y0) * scaleY)}px`;
+          item.addEventListener("click", () => handleSpanClick(span));
+          overlay.appendChild(item);
+        }
+      }
+
+      async function handleSpanClick(span) {
+        const saved = await applyEdit({ quiet: true });
+        if (!saved) {
+          return;
+        }
+        selectSpan(findMatchingSpan(span) || span);
+      }
+
+      function selectSpan(span) {
+        document.querySelectorAll(".span.selected").forEach((node) => node.classList.remove("selected"));
+        const element = document.querySelector(`[data-span-id="${span.id}"]`);
+        element?.classList.add("selected");
+        state.selected = span;
+        selectedText.value = span.text;
+        newText.value = span.text;
+        selectionMeta.textContent = `第 ${span.page_index + 1} 页 · ${span.font} · ${span.size.toFixed(2)} pt`;
+        newText.focus();
+        newText.select();
+      }
+
+      async function applyEdit(options = {}) {
+        if (!state.selected) {
+          if (!options.quiet) {
+            setStatus("请先点击页面中的文字。", true);
+          }
+          return true;
+        }
+        const value = newText.value;
+        if (!value.trim()) {
+          if (!options.quiet) {
+            setStatus("修改内容不能为空。", true);
+          }
+          return false;
+        }
+        if (value === state.selected.text) {
+          if (!options.quiet) {
+            setStatus("新内容与原文本一致。", true);
+          }
+          return true;
+        }
+        if (state.saving) {
+          return false;
+        }
+
+        state.saving = true;
+        const selectedBeforeSave = state.selected;
+        const oldText = state.selected.text;
+        const pageNumber = state.selected.page_index + 1;
+        setBusy(true);
+        setStatus("正在应用修改...");
+        try {
+          const response = await fetch("/api/pdf-editor/save", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              source: state.doc?.source || sourceInput.value.trim() || "1.pdf",
+              edits: [
+                {
+                  page_index: state.selected.page_index,
+                  span_id: state.selected.id,
+                  new_text: value,
+                },
+              ],
+            }),
+          });
+          const data = await response.json();
+          if (!response.ok || data.status !== "success") {
+            setStatus(data.reason || JSON.stringify(data), true);
+            return false;
+          }
+
+          const url = `/api/pdf-editor/download?path=${encodeURIComponent(data.output_path)}`;
+          await loadDocument(data.source, {
+            keepScroll: true,
+            statusText: `已应用第 ${pageNumber} 页：${oldText} 改为 ${value}\n工作副本：${data.source}\n下载：${location.origin}${url}`,
+          });
+          if (options.selectNext) {
+            const nextSpan = findNextSpan(selectedBeforeSave);
+            if (nextSpan) {
+              selectSpan(nextSpan);
+            }
+          }
+          return true;
+        } finally {
+          state.saving = false;
+          setBusy(false);
+        }
+      }
+
+      function findMatchingSpan(span) {
+        const page = state.doc?.pages?.[span.page_index];
+        if (!page) {
+          return null;
+        }
+        const [x0, y0, x1, y1] = span.bbox;
+        const centerX = (x0 + x1) / 2;
+        const centerY = (y0 + y1) / 2;
+        let best = null;
+        let bestDistance = Number.POSITIVE_INFINITY;
+        for (const candidate of page.spans) {
+          const [cx0, cy0, cx1, cy1] = candidate.bbox;
+          const candidateX = (cx0 + cx1) / 2;
+          const candidateY = (cy0 + cy1) / 2;
+          const distance = Math.abs(candidateX - centerX) + Math.abs(candidateY - centerY);
+          if (distance < bestDistance) {
+            best = candidate;
+            bestDistance = distance;
+          }
+        }
+        return best;
+      }
+
+      function findNextSpan(span) {
+        const spans = state.doc?.pages?.flatMap((page) => page.spans) || [];
+        if (!spans.length) {
+          return null;
+        }
+        const current = findMatchingSpan(span) || span;
+        const index = spans.findIndex((candidate) => candidate.id === current.id);
+        return spans[(Math.max(0, index) + 1) % spans.length];
+      }
+
+      async function exportFinal() {
+        if (!state.doc) {
+          setStatus("请先加载 PDF。", true);
+          return;
+        }
+        setBusy(true);
+        setStatus("正在导出最终 PDF...");
+        try {
+          const response = await fetch("/api/pdf-editor/export", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              source: state.doc.source,
+              filename: finalNameInput.value.trim() || defaultFinalName(state.doc.source),
+            }),
+          });
+          const data = await response.json();
+          if (!response.ok || data.status !== "success") {
+            setStatus(data.reason || JSON.stringify(data), true);
+            return;
+          }
+          const url = `/api/pdf-editor/download?path=${encodeURIComponent(data.output_path)}`;
+          setStatus(`最终 PDF 已导出：${data.output_path}\n下载：${location.origin}${url}`);
+        } catch (error) {
+          setStatus(error instanceof Error ? error.message : String(error), true);
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      function defaultFinalName(source) {
+        const name = source.split(/[\\/]/).filter(Boolean).pop() || "document.pdf";
+        const stem = name.toLowerCase().endsWith(".pdf") ? name.slice(0, -4) : name;
+        return `${stem.replace(/_edited$/i, "")}_edited.pdf`;
+      }
+
+      function downloadCurrent() {
+        if (!state.downloadPath) {
+          setStatus("当前没有可下载文件。", true);
+          return;
+        }
+        const url = `/api/pdf-editor/download?path=${encodeURIComponent(state.downloadPath)}`;
+        window.open(url, "_blank");
+      }
+
+      loadBtn.addEventListener("click", () => loadDocument(null, { refreshFinalName: true }));
+      applyBtn.addEventListener("click", applyEdit);
+      downloadBtn.addEventListener("click", downloadCurrent);
+      exportBtn.addEventListener("click", exportFinal);
+      newText.addEventListener("keydown", async (event) => {
+        if (event.key === "Enter" && !event.shiftKey) {
+          event.preventDefault();
+          await applyEdit();
+        }
+        if (event.key === "Tab") {
+          event.preventDefault();
+          await applyEdit({ selectNext: true });
+        }
+      });
+      reloadBtn.addEventListener("click", () => {
+        loadDocument(state.doc?.source || sourceInput.value.trim() || "1.pdf");
+      });
+      window.addEventListener("resize", () => {
+        if (state.doc) {
+          renderDocument();
+        }
+      });
+
+      loadDocument(null, { refreshFinalName: true });
+    </script>
+  </body>
+</html>
