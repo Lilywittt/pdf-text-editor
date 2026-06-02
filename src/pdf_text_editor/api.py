@@ -10,6 +10,8 @@ from pdf_text_editor.pdf_editor.models import (
     PdfEditResponse,
     PdfExportRequest,
     PdfExportResponse,
+    PdfUndoRequest,
+    PdfUndoResponse,
 )
 from pdf_text_editor.pdf_editor.service import PdfEditorService
 from pdf_text_editor.settings import get_settings
@@ -47,6 +49,11 @@ def pdf_page_image(page_index: int, source: str = "1.pdf", zoom: float = 2.0) ->
 @app.post("/api/pdf-editor/save", response_model=PdfEditResponse)
 def pdf_save(request: PdfEditRequest) -> PdfEditResponse:
     return get_pdf_editor().apply_edits(request)
+
+
+@app.post("/api/pdf-editor/undo", response_model=PdfUndoResponse)
+def pdf_undo(request: PdfUndoRequest) -> PdfUndoResponse:
+    return get_pdf_editor().undo_last_edit(request)
 
 
 @app.post("/api/pdf-editor/export", response_model=PdfExportResponse)

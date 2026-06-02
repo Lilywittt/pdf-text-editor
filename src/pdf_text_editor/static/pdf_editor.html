@@ -225,6 +225,7 @@
         </div>
 
         <div class="row">
+          <button id="undoBtn">撤销修改</button>
           <button id="reloadBtn">重新加载</button>
         </div>
 
@@ -254,6 +255,7 @@
       const downloadBtn = document.getElementById("downloadBtn");
       const applyBtn = document.getElementById("applyBtn");
       const exportBtn = document.getElementById("exportBtn");
+      const undoBtn = document.getElementById("undoBtn");
       const reloadBtn = document.getElementById("reloadBtn");
 
       function setStatus(text, isError = false) {
@@ -267,6 +269,7 @@
         downloadBtn.disabled = value;
         applyBtn.disabled = value;
         exportBtn.disabled = value;
+        undoBtn.disabled = value;
         reloadBtn.disabled = value;
         sourceInput.disabled = value;
         finalNameInput.disabled = value;
@@ -516,6 +519,37 @@
         }
       }
 
+      async function undoLastEdit() {
+        if (!state.doc) {
+          setStatus("请先加载 PDF。", true);
+          return;
+        }
+        setBusy(true);
+        setStatus("正在撤销修改...");
+        try {
+          const response = await fetch("/api/pdf-editor/undo", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              source: state.doc.source,
+            }),
+          });
+          const data = await response.json();
+          if (!response.ok || data.status !== "success") {
+            setStatus(data.reason || JSON.stringify(data), true);
+            return;
+          }
+          await loadDocument(data.source, {
+            keepScroll: true,
+            statusText: `已撤销最近一次修改。\n工作副本：${data.source}`,
+          });
+        } catch (error) {
+          setStatus(error instanceof Error ? error.message : String(error), true);
+        } finally {
+          setBusy(false);
+        }
+      }
+
       function defaultFinalName(source) {
         const name = source.split(/[\\/]/).filter(Boolean).pop() || "document.pdf";
         const stem = name.toLowerCase().endsWith(".pdf") ? name.slice(0, -4) : name;
@@ -539,6 +573,7 @@
       applyBtn.addEventListener("click", applyEdit);
       downloadBtn.addEventListener("click", downloadCurrent);
       exportBtn.addEventListener("click", exportFinal);
+      undoBtn.addEventListener("click", undoLastEdit);
       newText.addEventListener("keydown", async (event) => {
         if (event.key === "Enter" && !event.shiftKey) {
           event.preventDefault();
@@ -548,6 +583,16 @@
           event.preventDefault();
           await applyEdit({ selectNext: true });
         }
+      });
+      document.addEventListener("keydown", async (event) => {
+        if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "z") {
+          return;
+        }
+        if (document.activeElement === newText && state.selected && newText.value !== state.selected.text) {
+          return;
+        }
+        event.preventDefault();
+        await undoLastEdit();
       });
       reloadBtn.addEventListener("click", () => {
         loadDocument(state.doc?.source || sourceInput.value.trim() || "1.pdf");

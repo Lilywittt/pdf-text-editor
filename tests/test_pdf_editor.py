@@ -2,7 +2,12 @@ from pathlib import Path
 
 import fitz
 
-from pdf_text_editor.pdf_editor.models import PdfEditRequest, PdfExportRequest, PdfTextEdit
+from pdf_text_editor.pdf_editor.models import (
+    PdfEditRequest,
+    PdfExportRequest,
+    PdfTextEdit,
+    PdfUndoRequest,
+)
 from pdf_text_editor.pdf_editor.service import PdfEditorService
 from pdf_text_editor.settings import Settings
 
@@ -129,8 +134,30 @@ def test_pdf_editor_replaces_single_text_span(tmp_path: Path) -> None:
     with fitz.open(original_path) as original, fitz.open(blank_response.output_path) as edited:
         assert _standalone_count(edited[0], "D") == _standalone_count(original[0], "D") - 1
 
+    undo_blank_response = service.undo_last_edit(PdfUndoRequest(source=blank_response.source))
+
+    assert undo_blank_response.status == "success"
+    assert undo_blank_response.output_path == response.output_path
+
+    with fitz.open(original_path) as original, fitz.open(undo_blank_response.output_path) as edited:
+        assert _standalone_count(edited[0], "D") == _standalone_count(original[0], "D")
+        assert _standalone_count(edited[0], "F") == _standalone_count(original[0], "F") - 2
+        assert _standalone_count(edited[0], "B") == _standalone_count(original[0], "B") + 2
+
+    undo_second_response = service.undo_last_edit(PdfUndoRequest(source=undo_blank_response.source))
+
+    assert undo_second_response.status == "success"
+    assert undo_second_response.output_path == response.output_path
+
+    with (
+        fitz.open(original_path) as original,
+        fitz.open(undo_second_response.output_path) as edited,
+    ):
+        assert _standalone_count(edited[0], "F") == _standalone_count(original[0], "F") - 1
+        assert _standalone_count(edited[0], "B") == _standalone_count(original[0], "B") + 1
+
     export_response = service.export_final(
-        PdfExportRequest(source=blank_response.source, filename="成绩单最终版.pdf")
+        PdfExportRequest(source=undo_second_response.source, filename="成绩单最终版.pdf")
     )
 
     assert export_response.status == "success"

@@ -18,6 +18,8 @@ from pdf_text_editor.pdf_editor.models import (
     PdfPageInfo,
     PdfTextEdit,
     PdfTextSpan,
+    PdfUndoRequest,
+    PdfUndoResponse,
 )
 from pdf_text_editor.settings import Settings
 
@@ -31,6 +33,7 @@ FONT_CANDIDATES = {
     "times": Path("C:/Windows/Fonts/times.ttf"),
     "arial": Path("C:/Windows/Fonts/arial.ttf"),
 }
+MAX_UNDO_STEPS = 50
 
 
 @dataclass(frozen=True)
@@ -110,6 +113,7 @@ class PdfEditorService:
                 if edited_count == 0:
                     return PdfEditResponse(status="error", reason="no matching spans")
 
+                self._push_undo_snapshot(source_path, output_path)
                 doc.save(temp_path, garbage=4, deflate=True)
 
             temp_path.replace(output_path)
@@ -122,6 +126,32 @@ class PdfEditorService:
             output_path=output_path,
             source=self._source_ref(output_path),
             edited_count=edited_count,
+        )
+
+    def undo_last_edit(self, request: PdfUndoRequest) -> PdfUndoResponse:
+        source_path = self._resolve_pdf(request.source)
+        output_path = self._working_output_path(source_path)
+        snapshot_path = self._pop_undo_snapshot(output_path)
+        if snapshot_path is None:
+            return PdfUndoResponse(status="error", reason="no undo history")
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = output_path.with_name(f".{output_path.stem}.undo{output_path.suffix}")
+        if temp_path.exists():
+            temp_path.unlink()
+
+        try:
+            shutil.copyfile(snapshot_path, temp_path)
+            temp_path.replace(output_path)
+            snapshot_path.unlink()
+        finally:
+            if temp_path.exists():
+                temp_path.unlink()
+
+        return PdfUndoResponse(
+            status="success",
+            output_path=output_path,
+            source=self._source_ref(output_path),
         )
 
     def export_final(self, request: PdfExportRequest) -> PdfExportResponse:
@@ -250,6 +280,38 @@ class PdfEditorService:
         else:
             final_name = f"{relative.stem}_edited.pdf"
         return self._settings.pdf_final_dir.resolve() / relative.with_name(final_name)
+
+    def _push_undo_snapshot(self, source_path: Path, output_path: Path) -> None:
+        history_dir = self._undo_history_dir(output_path)
+        history_dir.mkdir(parents=True, exist_ok=True)
+        existing = self._undo_snapshots(output_path)
+        next_index = (max((int(path.stem) for path in existing), default=0) + 1)
+        snapshot_path = history_dir / f"{next_index:06d}.pdf"
+        shutil.copyfile(source_path, snapshot_path)
+
+        snapshots = self._undo_snapshots(output_path)
+        for stale_path in snapshots[:-MAX_UNDO_STEPS]:
+            stale_path.unlink()
+
+    def _pop_undo_snapshot(self, output_path: Path) -> Path | None:
+        snapshots = self._undo_snapshots(output_path)
+        if not snapshots:
+            return None
+        return snapshots[-1]
+
+    def _undo_snapshots(self, output_path: Path) -> list[Path]:
+        history_dir = self._undo_history_dir(output_path)
+        if not history_dir.exists():
+            return []
+        return sorted(
+            path
+            for path in history_dir.glob("*.pdf")
+            if path.stem.isdigit()
+        )
+
+    def _undo_history_dir(self, output_path: Path) -> Path:
+        digest = hashlib.sha1(str(output_path.resolve()).encode()).hexdigest()[:16]
+        return self._settings.runtime_tmp_dir / "undo" / digest
 
     def _pdf_relative_path(self, pdf_path: Path) -> Path:
         for root in (
