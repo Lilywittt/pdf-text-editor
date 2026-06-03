@@ -9,6 +9,10 @@ $TmpDir = Join-Path $Root "tmp"
 $StdoutLog = Join-Path $TmpDir "pdf_editor_server.out.log"
 $StderrLog = Join-Path $TmpDir "pdf_editor_server.err.log"
 
+$env:PYTHONUTF8 = "1"
+$env:PYTHONNOUSERSITE = "1"
+Remove-Item Env:\PYTHONPATH -ErrorAction SilentlyContinue
+
 function Test-AgentHealth {
     try {
         $response = Invoke-RestMethod -Uri $HealthUrl -TimeoutSec 2
@@ -19,16 +23,25 @@ function Test-AgentHealth {
     }
 }
 
+function Test-EditorRuntime {
+    if (-not (Test-Path $Python)) {
+        return $false
+    }
+
+    & $Python -c "import fastapi, fitz, pdf_text_editor" *> $null
+    return $LASTEXITCODE -eq 0
+}
+
 Set-Location $Root
 New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
 
-if (-not (Test-Path $Python)) {
+if (-not (Test-EditorRuntime)) {
     Write-Host "Preparing Python environment..."
     & (Join-Path $PSScriptRoot "bootstrap.ps1")
 }
 
-if (-not (Test-Path $Python)) {
-    Write-Host "Python venv was not created: $Python"
+if (-not (Test-EditorRuntime)) {
+    Write-Host "Python environment is not ready: $Python"
     exit 1
 }
 
@@ -46,7 +59,6 @@ if ($listener) {
     exit 1
 }
 
-$env:PYTHONUTF8 = "1"
 $env:WORKSPACE_DIR = $Root
 $env:PDF_ORIGINAL_DIR = Join-Path $Root "documents\original"
 $env:PDF_WORKING_DIR = Join-Path $Root "outputs\working"

@@ -16,16 +16,18 @@
 
 ## 使用
 
-首次安装依赖：
+启动客户端：
+
+```text
+双击 Start PDF Editor.cmd
+```
+
+首次启动会自动创建本地 `.venv` 并安装运行依赖。发布包本身不携带 Python 运行时，所以体积很小；用户电脑需要已有 Python 3.11 或 3.12，并且首次启动需要联网下载依赖。
+
+需要手动初始化时：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1
-```
-
-启动客户端：
-
-```powershell
-.\启动PDF编辑器.cmd
 ```
 
 浏览器地址：
@@ -41,10 +43,21 @@ http://127.0.0.1:8768/pdf-editor
 ## 开发
 
 ```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\bootstrap.ps1 -Dev
 python -m pytest -q
 python -m ruff check src tests
 python -m compileall src tests
 ```
+
+## 发布
+
+生成轻量发布包：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_light_release.ps1
+```
+
+生成结果位于 `dist/pdf-text-editor-light.zip`。这个包只包含产品代码、启动脚本和目录骨架，用户解压后双击 `Start PDF Editor.cmd` 即可启动。
 
 ## 目录
 
